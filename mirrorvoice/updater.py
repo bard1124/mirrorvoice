@@ -19,6 +19,14 @@ runtime each platform's installer was built on and a small patch zip with just t
 same runtime, check() offers the patch; install() unpacks it into the data folder
 (mirrorvoice.patches) and relaunches — the bundle itself is not touched. Anything else (another
 runtime, no or a bad signature, a patch that failed here before) gets the full installer.
+
+The relaunch after a patch: macOS has a shell script wait for this process and `open` the app.
+Windows starts the app's own exe at once and tells it this process's id (AFTER_ENV); the new
+process waits for this one to exit before it opens (take_over). Until 0.8.46 a hidden PowerShell
+did the waiting and starting; users reported that the app closed after every update and never
+came back (2026-12-02) — nothing of ours ran in between and nothing was logged, and a hidden
+PowerShell started by another program is what security software stops. Each step of the
+hand-over is now written to updates/update.log.
 """
 from __future__ import annotations
 
@@ -51,6 +59,11 @@ DOWNLOAD = f"https://github.com/{REPO}/releases/download/"
 UPDATES = HOME / "updates"
 UA = {"User-Agent": f"MirrorVoice/{__version__} (updater)", "Accept": "application/vnd.github+json"}
 MANIFEST = "update.json"
+# Windows, patch relaunch: the process id of the app that hands over, given to the one it starts.
+# An environment variable, not an argument: bundled code older than this (it runs when a patch
+# fails to start) ignores a variable, but would stop at an argument it does not know.
+AFTER_ENV = "MIRRORVOICE_AFTER_EXIT"
+HANDOVER_WAIT_S = 20.0  # how long the new process waits for the old one before it ends it
 # Ed25519 key that signs update.json in the release workflow (secret PATCH_SIGNING_KEY)
 PUBLIC_KEY = bytes.fromhex("118f8a36e11b4dfe2aea177f85bc575b7d7b1632b8fe4016fbdd3dde50dfefa4")
 
@@ -393,15 +406,138 @@ def _relaunch_after_exit() -> None:
                          start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                          stderr=subprocess.DEVNULL)
     elif IS_WIN:
-        gui = str(Path(sys.executable).with_name("MirrorVoice.exe")).replace("'", "''")  # not the CLI twin
-        flags = (getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-                 | getattr(subprocess, "CREATE_NO_WINDOW", 0))
-        subprocess.Popen(["powershell", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command",
-                          f"Wait-Process -Id {pid} -ErrorAction SilentlyContinue; "
-                          f"Get-Process MirrorVoice -ErrorAction SilentlyContinue | Where-Object {{ $_.Path -eq '{gui}' }}"
-                          f" | Stop-Process -Force; Start-Sleep -Milliseconds 500; Start-Process -FilePath '{gui}'"],
-                         creationflags=flags, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                         stderr=subprocess.DEVNULL)
+        _start_successor(pid, env)
+
+
+def _start_successor(pid: int, env: dict) -> None:
+    """Windows: start the app's exe now; it waits for process `pid` (this one) to exit (take_over)."""
+    gui = Path(sys.executable).with_name("MirrorVoice.exe")  # not the CLI twin
+    env = dict(env)
+    env[AFTER_ENV] = str(pid)
+    env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"  # an instance of its own, not a worker process of this one
+    flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+    try:
+        subprocess.Popen([str(gui)], cwd=str(gui.parent), creationflags=flags, env=env, close_fds=True,
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        _note(f"relaunch: started {gui.name}; it waits for pid {pid} to exit")
+    except OSError as e:
+        _note(f"relaunch: could not start {gui}: {e}")
+
+
+def _note(msg: str) -> None:
+    """A line in updates/update.log (the 诊断包 carries it): how far a hand-over got."""
+    try:
+        UPDATES.mkdir(parents=True, exist_ok=True)
+        with open(UPDATES / "update.log", "a", encoding="utf-8") as f:
+            f.write(f"{time.strftime('%c')} {msg}\n")
+    except OSError:
+        pass
+
+
+def take_over() -> None:
+    """Called first thing at every start. Started by the app that just unpacked a patch (Windows):
+    wait for it to exit — ending it if it will not go — and stop any other window still running
+    the old code, then go on to open as usual. Never raises: a start is not held up by this."""
+    raw = os.environ.pop(AFTER_ENV, "")
+    if not raw:
+        return
+    os.environ.pop("PYINSTALLER_RESET_ENVIRONMENT", None)  # (not for what this process starts itself)
+    if not IS_WIN or not raw.isdigit():
+        return
+    try:
+        t0 = time.time()
+        how = wait_for_exit(int(raw), HANDOVER_WAIT_S)
+        stopped = []
+        if FROZEN:  # (from source the "app" is python.exe: other Pythons are none of our business)
+            for other in instances_of(Path(sys.executable).with_name("MirrorVoice.exe")):
+                if other != int(raw) and wait_for_exit(other, 0) == "stopped":
+                    stopped.append(other)
+        _note(f"handover: pid {raw} {how} after {time.time() - t0:.1f}s; other windows stopped: {stopped}; opening")
+    except Exception as e:  # noqa: BLE001
+        _note(f"handover: failed while waiting for pid {raw}: {e!r}; opening anyway")
+
+
+_SYNCHRONIZE, _TERMINATE, _QUERY_LIMITED = 0x00100000, 0x0001, 0x1000
+
+
+def _kernel32():
+    import ctypes
+    from ctypes import wintypes
+
+    k = ctypes.WinDLL("kernel32", use_last_error=True)
+    k.OpenProcess.restype = wintypes.HANDLE
+    k.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    k.WaitForSingleObject.restype = wintypes.DWORD
+    k.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    k.TerminateProcess.restype = wintypes.BOOL
+    k.TerminateProcess.argtypes = [wintypes.HANDLE, wintypes.UINT]
+    k.CloseHandle.argtypes = [wintypes.HANDLE]
+    return k
+
+
+def wait_for_exit(pid: int, timeout: float) -> str:
+    """Windows: 'gone' — the process has exited (or does within timeout seconds, or never was);
+    'stopped' — still running after that, and ended; 'left' — still running and not ours to end."""
+    k = _kernel32()
+    h = k.OpenProcess(_SYNCHRONIZE | _TERMINATE, False, pid)
+    if not h:
+        return "gone"
+    try:
+        if k.WaitForSingleObject(h, int(timeout * 1000)) == 0:  # WAIT_OBJECT_0
+            return "gone"
+        if k.TerminateProcess(h, 1):
+            k.WaitForSingleObject(h, 5000)
+            return "stopped"
+        return "left"
+    finally:
+        k.CloseHandle(h)
+
+
+def instances_of(exe: Path) -> list[int]:
+    """Windows: the ids of the processes running this very executable, this process aside."""
+    import ctypes
+    from ctypes import wintypes
+
+    class Entry(ctypes.Structure):  # PROCESSENTRY32W
+        _fields_ = [("dwSize", wintypes.DWORD), ("cntUsage", wintypes.DWORD), ("th32ProcessID", wintypes.DWORD),
+                    ("th32DefaultHeapID", ctypes.c_size_t), ("th32ModuleID", wintypes.DWORD),
+                    ("cntThreads", wintypes.DWORD), ("th32ParentProcessID", wintypes.DWORD),
+                    ("pcPriClassBase", ctypes.c_long), ("dwFlags", wintypes.DWORD),
+                    ("szExeFile", wintypes.WCHAR * 260)]
+
+    k = _kernel32()
+    k.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+    k.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+    for walk in (k.Process32FirstW, k.Process32NextW):
+        walk.restype = wintypes.BOOL
+        walk.argtypes = [wintypes.HANDLE, ctypes.POINTER(Entry)]
+    k.QueryFullProcessImageNameW.restype = wintypes.BOOL
+    k.QueryFullProcessImageNameW.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR,
+                                             ctypes.POINTER(wintypes.DWORD)]
+    snap = k.CreateToolhelp32Snapshot(0x2, 0)  # TH32CS_SNAPPROCESS
+    if not snap or snap == ctypes.c_void_p(-1).value:
+        return []
+    def same(path: str) -> str:  # (one spelling for both: case, slashes, links)
+        return os.path.normcase(os.path.realpath(path))
+
+    want, name, me, found = same(str(exe)), exe.name.lower(), os.getpid(), []
+    try:
+        entry = Entry()
+        entry.dwSize = ctypes.sizeof(Entry)
+        more = k.Process32FirstW(snap, ctypes.byref(entry))
+        while more:
+            pid = entry.th32ProcessID
+            if pid != me and entry.szExeFile.lower() == name:
+                h = k.OpenProcess(_QUERY_LIMITED, False, pid)
+                if h:
+                    buf, n = ctypes.create_unicode_buffer(32768), wintypes.DWORD(32768)
+                    if k.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(n)) and same(buf.value) == want:
+                        found.append(pid)
+                    k.CloseHandle(h)
+            more = k.Process32NextW(snap, ctypes.byref(entry))
+    finally:
+        k.CloseHandle(snap)
+    return found
 
 
 def can_self_install() -> bool:

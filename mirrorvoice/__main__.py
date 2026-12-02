@@ -128,6 +128,12 @@ def _utf8_console() -> None:
 def main() -> None:
     _utf8_console()
     try:
+        from .updater import take_over
+
+        take_over()  # Windows, right after a patch: the app that installed it is still closing (wait for it first)
+    except Exception:  # noqa: BLE001
+        pass
+    try:
         from .updater import cleanup_downloads
 
         cleanup_downloads()
