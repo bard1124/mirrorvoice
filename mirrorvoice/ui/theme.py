@@ -241,6 +241,9 @@ QPushButton#primary:hover {{ background: {PRIMARY_HOVER}; }}
 QPushButton#primary[running="true"] {{ background: {STOP}; color: {ON_STOP}; }}
 QPushButton#primary[running="true"]:hover {{ background: {STOP_HOVER}; }}
 QPushButton#link {{ border: none; background: transparent; color: {ACCENT}; padding: 2px 4px; }}
+QPushButton#jump {{ background: {PRIMARY}; color: {ON_PRIMARY}; border: none; border-radius: 13px; padding: 3px 12px;
+                    min-height: 20px; font-size: 12px; font-weight: 600; }}
+QPushButton#jump:hover {{ background: {PRIMARY_HOVER}; }}
 QPushButton#iconBtn {{ border: none; background: transparent; padding: 0; min-height: 0; min-width: 0;
                        color: rgba(255,255,255,0.65); font-size: 14px; }}
 QPushButton#iconBtn:hover {{ color: white; background: rgba(255,255,255,0.12); border-radius: 11px; }}

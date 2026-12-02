@@ -12,9 +12,9 @@ is drawn by Qt as before.
 """
 from __future__ import annotations
 
-from PySide6.QtCore import QModelIndex, QRect, QRectF, QSize, Qt
+from PySide6.QtCore import QEvent, QModelIndex, QObject, QRect, QRectF, QSize, Qt
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPen
-from PySide6.QtWidgets import QStyledItemDelegate, QStyleOptionViewItem
+from PySide6.QtWidgets import QAbstractItemView, QPushButton, QStyledItemDelegate, QStyleOptionViewItem
 
 from . import theme
 
@@ -192,3 +192,53 @@ class ConvoDelegate(QStyledItemDelegate):
         top = y + max(lay["src_h"], 16 if lay["time_w"] else 0) + 2
         p.drawText(QRect(x, top, lay["text_w"], lay["tgt_h"]), WRAP, d["tgt"])
         p.restore()
+
+
+BOTTOM_SLACK = 24  # px from the end that still count as "at the latest"
+
+
+def at_bottom(view: QAbstractItemView) -> bool:
+    """The list shows its latest row (so new ones may pull it along). Scrolled up to read, it is
+    left where it is: 2026-12-02 every new sentence and every preview — several a second — threw
+    the list back to the end, and nothing above could be read while a meeting ran."""
+    bar = view.verticalScrollBar()
+    return bar.value() >= bar.maximum() - BOTTOM_SLACK
+
+
+class JumpToLatest(QPushButton):
+    """"回到最新" at the bottom right of a conversation list, shown while it is scrolled up."""
+
+    MARGIN = 10
+
+    def __init__(self, view: QAbstractItemView) -> None:
+        super().__init__("↓ 回到最新", view)
+        self.setObjectName("jump")
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.hide()
+        bar = view.verticalScrollBar()
+        bar.valueChanged.connect(self.sync)
+        bar.rangeChanged.connect(self.sync)
+        view.installEventFilter(self)  # (its size: the button stays in the corner)
+        self.clicked.connect(self.go)
+
+    def sync(self, *_) -> None:
+        view = self.parentWidget()
+        if view is None:
+            return
+        self.setVisible(not at_bottom(view))
+        if self.isVisible():
+            self.adjustSize()
+            self.move(view.width() - self.width() - self.MARGIN - view.verticalScrollBar().width(),
+                      view.height() - self.height() - self.MARGIN)
+            self.raise_()
+
+    def go(self) -> None:
+        view = self.parentWidget()
+        if view is not None:
+            view.scrollToBottom()
+
+    def eventFilter(self, obj: QObject, ev: QEvent) -> bool:  # noqa: N802
+        if ev.type() == QEvent.Type.Resize:
+            self.sync()
+        return False

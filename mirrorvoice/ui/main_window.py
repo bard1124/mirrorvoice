@@ -26,7 +26,7 @@ from .convo import ConversationWindow
 from .dialogs import GlossaryDialog, StyleDialog, VoiceDialog
 from .icons import app_icon
 from . import glass, theme
-from .logview import ROLE, ConvoDelegate, entry
+from .logview import ROLE, ConvoDelegate, JumpToLatest, at_bottom, entry
 from .mascot import Mascot
 from .switch import Switch
 from .theme import card, repolish
@@ -331,6 +331,7 @@ class MainWindow(QMainWindow):
         lst.setItemDelegate(ConvoDelegate(lst))  # rows, cards or bubbles: the theme's choice
         lst.setVerticalScrollMode(QListWidget.ScrollMode.ScrollPerPixel)
         lst.setMinimumHeight(200)
+        lst.jump = JumpToLatest(lst)  # "回到最新", while the list is scrolled up to read
         return lst
 
     def _refresh_chain(self, *_) -> None:
@@ -1159,10 +1160,12 @@ class MainWindow(QMainWindow):
                     lst.takeItem(lst.row(it))
                     continue
                 done.add(id(lst))
+                follow = at_bottom(lst)
                 it.setText(text)
                 it.setData(ROLE, data)
                 it.setToolTip("对方连续说的几段，合在一起重新翻译")
-                lst.scrollToBottom()
+                if follow:
+                    lst.scrollToBottom()
 
     def _add(self, text: str, kind: str, data: dict | None = None, live: bool = False,
              replace_live: bool = False, tip: str = "", row: int = 0) -> None:
@@ -1175,6 +1178,7 @@ class MainWindow(QMainWindow):
         if not hasattr(self, "_live_items"):
             self._live_items: dict[int, QListWidgetItem | None] = {}
         for lst in (self.log, self.log_me if kind in ("me", "note") else self.log_them):
+            follow = at_bottom(lst)  # (scrolled up to read: the list stays where it is)
             it = self._live_items.get(id(lst))
             if it is not None and (live or replace_live) and lst.row(it) >= 0:
                 it.setText(text)
@@ -1183,7 +1187,8 @@ class MainWindow(QMainWindow):
                 it.setForeground(QColor(color))
                 self._live_items[id(lst)] = None if replace_live else it
                 self._note_row(row, lst, it)
-                lst.scrollToBottom()
+                if follow:
+                    lst.scrollToBottom()
                 continue
             it = QListWidgetItem(text)
             it.setData(ROLE, data)
@@ -1194,8 +1199,13 @@ class MainWindow(QMainWindow):
             lst.addItem(it)
             self._note_row(row, lst, it)
             if lst.count() > 300:
+                gone = lst.visualItemRect(lst.item(0)).height() + 2 * lst.spacing()
                 lst.takeItem(0)
-            lst.scrollToBottom()
+                if not follow:  # (what is being read moves up by the row that went: hold it in place)
+                    bar = lst.verticalScrollBar()
+                    bar.setValue(max(0, bar.value() - gone))
+            if follow:
+                lst.scrollToBottom()
 
     def _note_row(self, row: int, lst, it) -> None:
         """Which list items show the engine's row (a finished sentence of the other side)."""

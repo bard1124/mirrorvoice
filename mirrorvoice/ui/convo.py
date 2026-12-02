@@ -132,8 +132,10 @@ class ConversationWindow(QWidget):
                     f'&nbsp;<span style="color: rgba(255,255,255,0.62); font-size: {small}pt;">{escape(src)}</span>'
                     f'<br><span style="color: white;">{escape(tgt)}</span></div>')
             parts.append(line)
+        bar = self.view.verticalScrollBar()
+        was, follow = bar.value(), bar.value() >= bar.maximum() - 24  # (scrolled up to read: stay there)
         self.view.setHtml("".join(parts))
-        self.view.verticalScrollBar().setValue(self.view.verticalScrollBar().maximum())
+        bar.setValue(bar.maximum() if follow else min(was, bar.maximum()))
 
     # ---------------------------------------------------------------- look & feel
     def paintEvent(self, _e) -> None:

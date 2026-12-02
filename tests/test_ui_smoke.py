@@ -827,3 +827,73 @@ def test_an_overloaded_microphone_is_shown_on_the_devices_card_until_another_is_
         assert w.mic_warn.isHidden()
     finally:
         w.close()
+
+
+def test_the_conversation_can_be_scrolled_up_and_read_while_new_sentences_come(app, settings, no_popups, monkeypatch):
+    """2026-12-02: every new sentence and preview threw the list back to the end."""
+    from mirrorvoice.ui import logview, main_window
+
+    w = _window(main_window, settings, monkeypatch)
+    try:
+        w.resize(1100, 700)
+        w.show()
+
+        def say(n, live=False):
+            w._add(f"对方  第 {n} 句话，说得稍微长一点，好让列表需要滚动。", "live" if live else "them",
+                   logview.entry("them", f"sentence {n}", f"第 {n} 句话"), live=live)
+            app.processEvents()
+
+        for n in range(60):
+            say(n)
+        lst, bar = w.log, w.log.verticalScrollBar()
+        assert bar.maximum() > 0 and logview.at_bottom(lst) and lst.jump.isHidden()  # follows while at the latest
+
+        bar.setValue(bar.maximum() // 3)  # scrolled up to read
+        app.processEvents()
+        here = bar.value()
+        assert not lst.jump.isHidden()  # "回到最新" is offered
+        for n in range(60, 70):
+            say(n)
+        say(70, live=True)
+        say(70, live=True)  # (a preview being rewritten, several times a second in a meeting)
+        assert bar.value() == here and not logview.at_bottom(lst)  # left where it was
+
+        lst.jump.click()
+        app.processEvents()
+        assert logview.at_bottom(lst) and lst.jump.isHidden()
+        say(71)
+        assert logview.at_bottom(lst)  # and follows again
+
+        # the list keeps 300 rows: what is being read does not jump when the oldest one goes
+        for n in range(72, 320):
+            say(n)
+        assert lst.count() == 300
+        bar.setValue(bar.maximum() // 2)
+        app.processEvents()
+        reading = lst.itemAt(20, 20).text()
+        for n in range(320, 326):
+            say(n)
+        assert lst.count() == 300 and lst.itemAt(20, 20).text() == reading
+    finally:
+        w.close()
+
+
+def test_the_floating_conversation_stays_where_it_was_scrolled_to(app, settings, no_popups):
+    from mirrorvoice.ui.convo import ConversationWindow
+
+    c = ConversationWindow(settings)
+    try:
+        c.resize(360, 200)
+        c.show()
+        for n in range(40):
+            c.add("them", f"sentence {n}", f"第 {n} 句话", False)
+        app.processEvents()
+        bar = c.view.verticalScrollBar()
+        assert bar.maximum() > 0 and bar.value() == bar.maximum()  # at the latest: follows
+        bar.setValue(bar.maximum() // 3)
+        here = bar.value()
+        c.add("them", "one more", "又一句", False)
+        app.processEvents()
+        assert bar.value() == here  # scrolled up: stays
+    finally:
+        c.close()
