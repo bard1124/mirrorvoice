@@ -168,6 +168,16 @@ class MainWindow(QMainWindow):
         self.direct_btn.setToolTip("打开后，你的原声直接进会议，不翻译也不合成（对方的字幕照常）。\n"
                                    "适合会议里有人听得懂你的语言、让你直接说的时候。再点一次回到翻译。")
         self.direct_btn.toggled.connect(lambda on: self.engine.set_direct(on))
+        # the two floating windows, which were only in the tray menu and 字幕样式 (2026-12-08)
+        self.bar_btn = keep(QPushButton("字幕"))
+        self.bar_btn.setToolTip("打开或关闭悬浮字幕条：对方说的话和译文浮在屏幕上，开会时不用切回这个窗口。")
+        self.bar_btn.clicked.connect(self.toggle_overlay_pin)
+        self.convo_btn = keep(QPushButton("对话窗"))
+        self.convo_btn.setToolTip("打开或关闭对话悬浮窗：我和对方说的原文、译文按顺序滚动显示。")
+        self.convo_btn.clicked.connect(self.toggle_convo)
+        for b in (self.bar_btn, self.convo_btn):
+            b.setCheckable(True)
+        self._sync_floating_buttons()
         self.start_btn = keep(QPushButton("开始", objectName="primary"))
         self.start_btn.clicked.connect(self._toggle)
 
@@ -358,6 +368,8 @@ class MainWindow(QMainWindow):
         for w in self._atoms:  # out of the old frames before those are thrown away
             w.setParent(self._attic)
         self.mascot.setFixedSize(*self.MASCOT)
+        for b in (self.bar_btn, self.convo_btn):
+            b.setMinimumHeight(0)
         root = getattr(self, self.LAYOUTS[key])()
         old = self.takeCentralWidget()
         self.setCentralWidget(root)
@@ -539,6 +551,9 @@ class MainWindow(QMainWindow):
             th.addLayout(self._meter("我", self.lv_me), 1)
             th.addSpacing(8)
             th.addLayout(self._meter("对方", self.lv_them), 1)
+            th.addSpacing(8)
+            th.addWidget(self.bar_btn)   # (not in the top row: at the smallest window it cut the buttons' words)
+            th.addWidget(self.convo_btn)
             tv.addLayout(th)
             tv.addWidget(self.lat_label)
         tv.addWidget(self.log, 1)
@@ -653,6 +668,10 @@ class MainWindow(QMainWindow):
             th.addWidget(QLabel(title, objectName="cardTitle"))
             th.addSpacing(12)
             th.addWidget(bar_, 1)
+            if lst is self.log_them:  # the floating windows: at the head of their side
+                th.addSpacing(8)
+                th.addWidget(self.bar_btn)
+                th.addWidget(self.convo_btn)
             tv.addLayout(th)
             tv.addWidget(lst, 1)
             bh.addWidget(g, 1)
@@ -723,6 +742,9 @@ class MainWindow(QMainWindow):
         dh = QHBoxLayout()
         dh.setSpacing(14)
         dh.addLayout(self._meter("我", self.lv_me), 1)
+        for b in (self.bar_btn, self.convo_btn):  # (as tall as the buttons beside them here)
+            b.setMinimumHeight(40)
+            dh.addWidget(b)
         dh.addWidget(self.direct_btn)
         dh.addWidget(self.mute_btn)
         dh.addWidget(self.start_btn)
@@ -1048,11 +1070,18 @@ class MainWindow(QMainWindow):
         self._floating_changed()
 
     def _floating_changed(self) -> None:
-        """A floating window was shown or hidden (tray, its own ✕, 字幕样式): sync the toggles."""
+        """A floating window was shown or hidden (its button, tray, its own ✕, 字幕样式): sync the toggles."""
+        self._sync_floating_buttons()
         if hasattr(self, "tray"):
             self.tray.refresh()
         if self._style_dlg is not None:
             self._style_dlg.sync()
+
+    def _sync_floating_buttons(self) -> None:
+        """字幕 / 对话窗 are down while their window is on screen, however it got there or went."""
+        if hasattr(self, "bar_btn"):
+            self.bar_btn.setChecked(self.overlay.isVisible())
+            self.convo_btn.setChecked(self.convo.isVisible())
 
     def show_main(self) -> None:
         self.showNormal()
@@ -1263,6 +1292,7 @@ class MainWindow(QMainWindow):
             self._style_dlg.activateWindow()
             return
         self.overlay.show()  # preview
+        self._sync_floating_buttons()
         d = StyleDialog(self.s, lambda: (self.overlay.apply_style(), self.convo.apply_style(),
                                          self.overlay.apply_sharing(), self.convo.apply_sharing()), self,
                         toggle_bar=self.toggle_overlay_pin, toggle_convo=self.toggle_convo,

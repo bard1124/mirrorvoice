@@ -897,3 +897,37 @@ def test_the_floating_conversation_stays_where_it_was_scrolled_to(app, settings,
         assert bar.value() == here  # scrolled up: stays
     finally:
         c.close()
+
+
+def test_the_main_window_opens_and_closes_the_subtitle_bar_and_the_conversation_window(app, settings, no_popups,
+                                                                                    monkeypatch):
+    """2026-12-08: both floating windows could only be opened from the tray menu or 字幕样式."""
+    from mirrorvoice.config import Settings
+    from mirrorvoice.ui import main_window, theme
+
+    w = _window(main_window, settings, monkeypatch)
+    try:
+        w.show()
+        for btn, win in ((w.bar_btn, w.overlay), (w.convo_btn, w.convo)):
+            assert btn.isCheckable() and not btn.isChecked() and not win.isVisible()
+            btn.click()
+            assert win.isVisible() and btn.isChecked()
+            btn.click()
+            assert not win.isVisible() and not btn.isChecked()
+        w.bar_btn.click()
+        assert Settings.load().overlay_pinned  # opened by hand: stays after a stop, as from the tray
+        w.overlay.hide()  # its own ✕
+        assert not w.bar_btn.isChecked() and not Settings.load().overlay_pinned
+        w.toggle_convo()  # the tray menu
+        assert w.convo_btn.isChecked() and w.tray.act_convo.isChecked()
+        w.toggle_convo()
+        assert not w.convo_btn.isChecked()
+        for key in ("studio", "chat", "cyber", "quiet"):  # in every layout, the two side by side
+            w.theme_box.setCurrentIndex(w.theme_box.findData(key))
+            app.processEvents()  # (the new layout's widgets show at the next turn of the event loop)
+            assert w.bar_btn.isVisible() and w.convo_btn.isVisible()
+            assert w.bar_btn.parentWidget() is w.convo_btn.parentWidget()
+            assert w.bar_btn.y() == w.convo_btn.y() and w.bar_btn.x() < w.convo_btn.x()
+    finally:
+        w.close()
+        theme.use(app, "quiet")
