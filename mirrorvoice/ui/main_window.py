@@ -177,6 +177,11 @@ class MainWindow(QMainWindow):
         self.convo_btn.clicked.connect(self.toggle_convo)
         for b in (self.bar_btn, self.convo_btn):
             b.setCheckable(True)
+        # what is on screen of the conversation, wiped by hand — only while stopped (2026-12-11: a new
+        # start went on under yesterday's sentences, and only quitting the app cleared them)
+        self.clear_btn = keep(QPushButton("清空"))
+        self.clear_btn.setToolTip("清空这里显示的对话。“会议记录”里已保存的文件不受影响。\n翻译进行中不显示这个按钮。")
+        self.clear_btn.clicked.connect(self.clear_conversation)
         self._sync_floating_buttons()
         self.start_btn = keep(QPushButton("开始", objectName="primary"))
         self.start_btn.clicked.connect(self._toggle)
@@ -358,7 +363,8 @@ class MainWindow(QMainWindow):
 
     # ---- the layouts: the same pieces, placed the theme's way
     LAYOUTS = {"quiet": "_lay_quiet", "studio": "_lay_studio", "chat": "_lay_chat", "cyber": "_lay_quiet"}
-    MIN_SIZE = {"quiet": (760, 560), "studio": (980, 600), "chat": (900, 600), "cyber": (760, 560)}
+    # (对话: its dock holds seven buttons and both level bars — 936 px with 清空 in it)
+    MIN_SIZE = {"quiet": (760, 560), "studio": (980, 600), "chat": (940, 600), "cyber": (760, 560)}
     MASCOT = (100, 120)        # her size in a sidebar
     STUDIO_MASCOT = (72, 58)   # in 调音台's top bar: room for her z z z beside her
 
@@ -368,7 +374,7 @@ class MainWindow(QMainWindow):
         for w in self._atoms:  # out of the old frames before those are thrown away
             w.setParent(self._attic)
         self.mascot.setFixedSize(*self.MASCOT)
-        for b in (self.bar_btn, self.convo_btn):
+        for b in (self.bar_btn, self.convo_btn, self.clear_btn):
             b.setMinimumHeight(0)
         root = getattr(self, self.LAYOUTS[key])()
         old = self.takeCentralWidget()
@@ -381,6 +387,7 @@ class MainWindow(QMainWindow):
         self.setMinimumSize(*self.MIN_SIZE[key])
         self._refresh_chain()
         self._fit_layout()
+        self._sync_clear_button()
 
     def _nav_icons(self, on: bool) -> None:
         from PySide6.QtCore import QSize
@@ -554,6 +561,7 @@ class MainWindow(QMainWindow):
             th.addSpacing(8)
             th.addWidget(self.bar_btn)   # (not in the top row: at the smallest window it cut the buttons' words)
             th.addWidget(self.convo_btn)
+            th.addWidget(self.clear_btn)
             tv.addLayout(th)
             tv.addWidget(self.lat_label)
         tv.addWidget(self.log, 1)
@@ -672,6 +680,7 @@ class MainWindow(QMainWindow):
                 th.addSpacing(8)
                 th.addWidget(self.bar_btn)
                 th.addWidget(self.convo_btn)
+                th.addWidget(self.clear_btn)
             tv.addLayout(th)
             tv.addWidget(lst, 1)
             bh.addWidget(g, 1)
@@ -742,7 +751,7 @@ class MainWindow(QMainWindow):
         dh = QHBoxLayout()
         dh.setSpacing(14)
         dh.addLayout(self._meter("我", self.lv_me), 1)
-        for b in (self.bar_btn, self.convo_btn):  # (as tall as the buttons beside them here)
+        for b in (self.bar_btn, self.convo_btn, self.clear_btn):  # (as tall as the buttons beside them here)
             b.setMinimumHeight(40)
             dh.addWidget(b)
         dh.addWidget(self.direct_btn)
@@ -1028,6 +1037,7 @@ class MainWindow(QMainWindow):
         self._status_state("busy")
         self._check_multi_output()  # headphones may have changed since the panel opened
         self.engine.start(self.s)
+        self._sync_clear_button()
         self.tray.refresh()
 
     # ---------------------------------------------------------------- tray / floating windows
@@ -1076,6 +1086,29 @@ class MainWindow(QMainWindow):
             self.tray.refresh()
         if self._style_dlg is not None:
             self._style_dlg.sync()
+
+    def _sync_clear_button(self) -> None:
+        """清空 is there only while stopped, and has something to do only when the list is not empty."""
+        if hasattr(self, "clear_btn") and hasattr(self, "log"):
+            self.clear_btn.setVisible(not self.engine.running)
+            self.clear_btn.setEnabled(self.log.count() > 0)
+
+    def clear_conversation(self) -> None:
+        """Stopped: wipe what the windows show of the conversation — the lists, the floating
+        conversation, the last subtitle, the latency figures. What 会议记录 saved stays on disk."""
+        if self.engine.running:
+            return
+        for lst in (self.log, self.log_me, self.log_them):
+            lst.clear()
+        self._live_items, self._row_items = {}, {}
+        self.convo.clear()
+        self.overlay.show_text("", "")
+        self.lat_stats = LatencyStats()
+        self.lat_label.setText("")
+        self.lat_label.setVisible(False)
+        self._refresh_chain()
+        self._sync_clear_button()
+        theme.toast(self, "已清空，会议记录里仍保留")
 
     def _sync_floating_buttons(self) -> None:
         """字幕 / 对话窗 are down while their window is on screen, however it got there or went."""
@@ -1169,6 +1202,7 @@ class MainWindow(QMainWindow):
             self._refresh_banner()  # a damaged model was removed: offer to download it again
             QMessageBox.warning(self, "出错了", d["message"] + f"\n\n详细日志：{LOG_FILE}")
         elif kind == "stopped":
+            self._sync_clear_button()
             self.start_btn.setText("开始")
             self.start_btn.setProperty("running", False)
             repolish(self.start_btn)
@@ -1235,6 +1269,7 @@ class MainWindow(QMainWindow):
                     bar.setValue(max(0, bar.value() - gone))
             if follow:
                 lst.scrollToBottom()
+        self._sync_clear_button()
 
     def _note_row(self, row: int, lst, it) -> None:
         """Which list items show the engine's row (a finished sentence of the other side)."""

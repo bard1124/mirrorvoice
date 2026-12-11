@@ -931,3 +931,47 @@ def test_the_main_window_opens_and_closes_the_subtitle_bar_and_the_conversation_
     finally:
         w.close()
         theme.use(app, "quiet")
+
+
+def test_the_conversation_on_screen_can_be_cleared_while_stopped(app, settings, no_popups, monkeypatch):
+    """2026-12-11: a new start went on under the last session's sentences; only quitting cleared them."""
+    from mirrorvoice.ui import main_window, theme
+
+    w = _window(main_window, settings, monkeypatch)
+    try:
+        w.resize(1100, 700)
+        w.show()
+        app.processEvents()
+        assert w.clear_btn.isVisible() and not w.clear_btn.isEnabled()  # stopped, nothing to clear yet
+        w._on_event("me", dict(src="大家好。", tgt="Hello everyone.", latency=1.2, asr_s=0.1, queue_s=0.0,
+                               translate_s=0.6, voice_s=0.5, passthrough=False))
+        w._on_event("them", dict(src="Any blockers?", tgt="有什么阻碍吗？", latency=0.6, asr_s=0.1, queue_s=0.0,
+                                 translate_s=0.5, row=1))
+        w._on_event("partial", dict(who="them", src="So the next", tgt="那么下一个 …", live=True))
+        assert w.log.count() and w.log_me.count() and w.log_them.count() and w.convo.entries
+        assert w.lat_label.text() and w.clear_btn.isEnabled()
+
+        w.engine.running = True  # translating: the button is away, and clearing does nothing
+        w._sync_clear_button()
+        assert w.clear_btn.isHidden()
+        w.clear_conversation()
+        assert w.log.count()
+        w.engine.running = False
+        w._on_event("stopped", {})
+        assert not w.clear_btn.isHidden()
+
+        w.clear_btn.click()
+        assert (w.log.count(), w.log_me.count(), w.log_them.count()) == (0, 0, 0) and not w.convo.entries
+        assert w.lat_label.text() == "" and w.lat_stats.averages() == {} and w.overlay.zh.text() == ""
+        assert not w.clear_btn.isEnabled()
+        w._on_event("them", dict(src="Okay.", tgt="好的。", latency=0.5, asr_s=0.1, queue_s=0.0, translate_s=0.4))
+        assert w.log.count() == 1 and w.clear_btn.isEnabled()  # (a fresh list works as before)
+
+        for key in ("studio", "chat", "cyber", "quiet"):  # in every layout, after 对话窗
+            w.theme_box.setCurrentIndex(w.theme_box.findData(key))
+            app.processEvents()
+            assert w.clear_btn.isVisible() and w.clear_btn.parentWidget() is w.convo_btn.parentWidget()
+            assert w.clear_btn.x() > w.convo_btn.x()
+    finally:
+        w.close()
+        theme.use(app, "quiet")
